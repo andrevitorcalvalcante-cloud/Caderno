@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#6C63FF" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Caderno" />
+  <title>Caderno App</title>
+  <link rel="manifest" href="manifest.json" />
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ─── Icons ───────────────────────────────────────────────────────────────────
+const Icon = ({ d, size = 20, ...props }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" {...props}>
+    {Array.isArray(d) ? d.map((path, i) => <path key={i} d={path} />) : <path d={d} />}
+  </svg>
+);
+
+const icons = {
+  plus: "M12 5v14M5 12h14",
+  book: ["M4 19.5A2.5 2.5 0 0 1 6.5 17H20", "M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"],
+  search: ["M11 17A6 6 0 1 0 11 5a6 6 0 0 0 0 12z", "M21 21l-4.35-4.35"],
+  sun: ["M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42", "M12 17A5 5 0 1 0 12 7a5 5 0 0 0 0 10z"],
+  moon: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z",
+  trash: ["M3 6h18", "M19 6l-1 14H6L5 6", "M8 6V4h8v2"],
+  image: ["M21 15l-5-5L5 21", "M3 3h18v18H3z", "M8.5 8.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2"],
+  pdf: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M9 13h6M9 17h6M9 9h1"],
+  video: ["M23 7l-7 5 7 5V7z", "M1 5h15v14H1z"],
+  text: ["M4 6h16M4 12h16M4 18h10"],
+  chevronLeft: "M15 18l-6-6 6-6",
+  chevronRight: "M9 18l6-6-6-6",
+  x: "M18 6L6 18M6 6l12 12",
+  edit: ["M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"],
+  bold: "M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z",
+  italic: "M19 4h-9M14 20H5M15 4L9 20",
+  menu: "M3 12h18M3 6h18M3 18h18",
+  folder: ["M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"],
+  check: "M20 6L9 17l-5-5",
+};
+
+// ─── Storage ──────────────────────────────────────────────────────────────────
+const STORAGE_KEY = "caderno_app_v1";
+const save = (data) => localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+const load = () => {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || null; } catch { return null; }
+};
+
+const defaultData = () => ({
+  notebooks: [
+    {
+      id: "nb1", name: "Matemática", color: "#6C63FF", emoji: "📐",
+      subjects: [
+        { id: "s1", name: "Cálculo I", blocks: [{ id: "b1", type: "text", content: "<p>Bem-vindo ao seu caderno! Comece a escrever aqui... ✏️</p>" }] },
+        { id: "s2", name: "Álgebra Linear", blocks: [] }
+      ]
+    }
+  ]
+});
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+const uid = () => Math.random().toString(36).slice(2, 9);
+const readFileAsDataURL = (file) => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = e => res(e.target.result);
+  r.onerror = rej;
+  r.readAsDataURL(file);
+});
+
+const PALETTE = ["#6C63FF","#FF6584","#43BF8E","#F5A623","#4A90D9","#E05C5C","#7ED321","#9B59B6"];
+
+// ─── Rich Text Toolbar ────────────────────────────────────────────────────────
+function RichToolbar({ onFormat }) {
+  const btn = (label, cmd, arg) => (
+    <button
+      onMouseDown={e => { e.preventDefault(); onFormat(cmd, arg); }}
+      style={{ padding: "4px 8px", background: "transparent", border: "none", cursor: "pointer", fontSize: 13, color: "var(--text-secondary)", borderRadius: 6, fontWeight: cmd === "bold" ? 700 : cmd === "italic" ? "italic" : 400 }}
+      title={label}
+    >{label}</button>
+  );
+  return (
+    <div style={{ display: "flex", gap: 2, padding: "6px 8px", borderBottom: "1px solid var(--border)", background: "var(--surface-2)", borderRadius: "12px 12px 0 0", flexWrap: "wrap" }}>
+      {btn("B", "bold")}
+      {btn("I", "italic")}
+      {btn("U", "underline")}
+      {btn("H1", "formatBlock", "H2")}
+      {btn("H2", "formatBlock", "H3")}
+      {btn("• Lista", "insertUnorderedList")}
+      {btn("1. Lista", "insertOrderedList")}
+      {btn("──", "insertHorizontalRule")}
+    </div>
+  );
+}
+
+// ─── Block Components ─────────────────────────────────────────────────────────
+function TextBlock({ block, onChange, dark }) {
+  const ref = useRef();
+  const handleFormat = (cmd, arg) => { document.execCommand(cmd, false, arg); onChange({ ...block, content: ref.current.innerHTML }); };
+  return (
+    <div style={{ border: "1px solid var(--border)", borderRadius: 12, overflow: "hidden", background: "var(--surface)" }}>
+      <RichToolbar onFormat={handleFormat} />
+      <div
+        ref={ref}
+        contentEditable
+        suppressContentEditableWarning
+        onInput={() => onChange({ ...block, content: ref.current.innerHTML })}
+        dangerouslySetInnerHTML={{ __html: block.content || "" }}
+        style={{ minHeight: 80, padding: "12px 16px", outline: "none", fontSize: 15, lineHeight: 1.7, color: "var(--text-primary)", fontFamily: "'Lora', Georgia, serif" }}
+      />
+    </div>
+  );
+}
+
+function ImageBlock({ block }) {
+  return (
+    <div style={{ borderRadius: 12, overflow: "hidden", border: "1px solid var(--border)" }}>
+      <img src={block.content} alt={block.name || "imagem"} style={{ width: "100%", display: "block", maxHeight: 400, objectFit: "contain", background: "var(--surface-2)" }} />
+      {block.name && <div style={{ padding: "8px 12px", fontSize: 12, color: "var(--text-secondary)", background: "var(--surface)" }}>🖼️ {block.name}</div>}
+    </div>
+  );
+}
+
+function PDFBlock({ block }) {
+  return (
+    <a href={block.content} download={block.name} style={{ display: "flex", alignItems: "center", gap: 12, padding: "14px 16px", borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface)", textDecoration: "none", color: "var(--text-primary)" }}>
+      <div style={{ width: 42, height: 42, borderRadius: 10, background: "#FF6584", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, flexShrink: 0 }}>📄</div>
+      <div>
+        <div style={{ fontWeight: 600, fontSize: 14 }}>{block.name || "documento.pdf"}</div>
+        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>PDF · Toque para baixar</div>
+      </div>
+    </a>
+  );
+}
+
+function VideoBlock({ block }) {
+  const isYT = block.content?.includes("youtube") || block.content?.includes("youtu.be");
+  const ytId = isYT ? (block.content.match(/(?:v=|youtu\.be\/)([^&\s]+)/)?.[1]) : null;
+  if (isYT && ytId) {
+    return (
+      <div style={{ borderRadius: 12, overflow: "hidden", border: "1px solid var(--border)", aspectRatio: "16/9" }}>
+        <iframe width="100%" height="100%" src={`https://www.youtube.com/embed/${ytId}`} frameBorder="0" allowFullScreen style={{ display: "block" }} />
+      </div>
+    );
+  }
+  return (
+    <div style={{ borderRadius: 12, overflow: "hidden", border: "1px solid var(--border)", background: "var(--surface)" }}>
+      <video src={block.content} controls style={{ width: "100%", display: "block", maxHeight: 300 }} />
+      {block.name && <div style={{ padding: "8px 12px", fontSize: 12, color: "var(--text-secondary)" }}>🎥 {block.name}</div>}
+    </div>
+  );
+}
+
+// ─── Add Block Menu ───────────────────────────────────────────────────────────
+function AddBlockMenu({ onAdd, onClose }) {
+  const imgRef = useRef();
+  const pdfRef = useRef();
+  const vidRef = useRef();
+  const [ytUrl, setYtUrl] = useState("");
+  const [showYt, setShowYt] = useState(false);
+
+  const handleFile = async (e, type) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const content = await readFileAsDataURL(file);
+    onAdd({ id: uid(), type, content, name: file.name });
+    onClose();
+  };
+
+  const options = [
+    { icon: "📝", label: "Texto", action: () => { onAdd({ id: uid(), type: "text", content: "<p></p>" }); onClose(); } },
+    { icon: "🖼️", label: "Imagem", action: () => imgRef.current.click() },
+    { icon: "📄", label: "PDF", action: () => pdfRef.current.click() },
+    { icon: "🎥", label: "Vídeo", action: () => vidRef.current.click() },
+    { icon: "▶️", label: "YouTube", action: () => setShowYt(true) },
+  ];
+
+  return (
+    <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, padding: 8, boxShadow: "0 8px 30px rgba(0,0,0,0.15)", minWidth: 180 }}>
+      <input ref={imgRef} type="file" accept="image/*" style={{ display: "none" }} onChange={e => handleFile(e, "image")} />
+      <input ref={pdfRef} type="file" accept=".pdf" style={{ display: "none" }} onChange={e => handleFile(e, "pdf")} />
+      <input ref={vidRef} type="file" accept="video/*" style={{ display: "none" }} onChange={e => handleFile(e, "video")} />
+      {showYt ? (
+        <div style={{ padding: 8 }}>
+          <div style={{ fontSize: 13, marginBottom: 6, color: "var(--text-secondary)" }}>Cole o link do YouTube:</div>
+          <input value={ytUrl} onChange={e => setYtUrl(e.target.value)} placeholder="https://youtube.com/..." style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-primary)", fontSize: 13, boxSizing: "border-box" }} />
+          <button onClick={() => { onAdd({ id: uid(), type: "video", content: ytUrl, name: "YouTube" }); onClose(); }} style={{ marginTop: 8, width: "100%", padding: "8px", borderRadius: 8, background: "#6C63FF", color: "white", border: "none", cursor: "pointer", fontWeight: 600 }}>Adicionar</button>
+        </div>
+      ) : options.map(o => (
+        <button key={o.label} onClick={o.action} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "10px 12px", background: "transparent", border: "none", cursor: "pointer", borderRadius: 10, color: "var(--text-primary)", fontSize: 14, textAlign: "left" }}
+          onMouseEnter={e => e.currentTarget.style.background = "var(--surface-2)"}
+          onMouseLeave={e => e.currentTarget.style.background = "transparent"}>
+          <span>{o.icon}</span> {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App() {
+  const [data, setData] = useState(() => load() || defaultData());
+  const [dark, setDark] = useState(() => localStorage.getItem("caderno_dark") === "true");
+  const [view, setView] = useState("home"); // home | notebook | subject
+  const [activeNb, setActiveNb] = useState(null);
+  const [activeSub, setActiveSub] = useState(null);
+  const [addMenu, setAddMenu] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [modal, setModal] = useState(null); // null | "addNb" | "addSub" | "editNb"
+  const [newName, setNewName] = useState("");
+  const [newEmoji, setNewEmoji] = useState("📓");
+  const [newColor, setNewColor] = useState(PALETTE[0]);
+  const addMenuRef = useRef();
+
+  useEffect(() => { save(data); }, [data]);
+  useEffect(() => { localStorage.setItem("caderno_dark", dark); }, [dark]);
+
+  // Click outside to close add menu
+  useEffect(() => {
+    const handler = (e) => { if (addMenuRef.current && !addMenuRef.current.contains(e.target)) setAddMenu(false); };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const updateData = (fn) => setData(prev => { const next = fn(JSON.parse(JSON.stringify(prev))); save(next); return next; });
+
+  const getNb = () => data.notebooks.find(n => n.id === activeNb);
+  const getSub = () => getNb()?.subjects.find(s => s.id === activeSub);
+
+  // Search
+  const searchResults = searchQ.trim().length > 1 ? (() => {
+    const q = searchQ.toLowerCase();
+    const results = [];
+    data.notebooks.forEach(nb => {
+      nb.subjects.forEach(sub => {
+        sub.blocks.forEach(block => {
+          if (block.type === "text") {
+            const plain = block.content.replace(/<[^>]+>/g, "").toLowerCase();
+            if (plain.includes(q)) {
+              const idx = plain.indexOf(q);
+              const snippet = plain.slice(Math.max(0, idx - 30), idx + 60);
+              results.push({ nbId: nb.id, subId: sub.id, nbName: nb.name, subName: sub.name, snippet, nbEmoji: nb.emoji });
+            }
+          }
+        });
+      });
+    });
+    return results;
+  })() : [];
+
+  const addBlock = (block) => {
+    updateData(d => {
+      const nb = d.notebooks.find(n => n.id === activeNb);
+      const sub = nb?.subjects.find(s => s.id === activeSub);
+      if (sub) sub.blocks.push(block);
+      return d;
+    });
+  };
+
+  const updateBlock = (block) => {
+    updateData(d => {
+      const nb = d.notebooks.find(n => n.id === activeNb);
+      const sub = nb?.subjects.find(s => s.id === activeSub);
+      if (sub) { const i = sub.blocks.findIndex(b => b.id === block.id); if (i >= 0) sub.blocks[i] = block; }
+      return d;
+    });
+  };
+
+  const deleteBlock = (blockId) => {
+    updateData(d => {
+      const nb = d.notebooks.find(n => n.id === activeNb);
+      const sub = nb?.subjects.find(s => s.id === activeSub);
+      if (sub) sub.blocks = sub.blocks.filter(b => b.id !== blockId);
+      return d;
+    });
+  };
+
+  const css = `
+    @import url('https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&family=Outfit:wght@300;400;500;600;700&display=swap');
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Outfit', sans-serif; }
+    :root {
+      --bg: ${dark ? "#0F0F13" : "#F5F3EF"};
+      --surface: ${dark ? "#1A1A24" : "#FFFFFF"};
+      --surface-2: ${dark ? "#252533" : "#F0EDE8"};
+      --border: ${dark ? "#2E2E3E" : "#E2DDD6"};
+      --text-primary: ${dark ? "#F0EDE8" : "#1A1714"};
+      --text-secondary: ${dark ? "#8A879E" : "#7A7060"};
+      --accent: #6C63FF;
+    }
+    .app { background: var(--bg); min-height: 100vh; color: var(--text-primary); transition: background 0.3s, color 0.3s; }
+    .paper-bg { background-image: ${dark ? "repeating-linear-gradient(transparent, transparent 27px, #2E2E3E 27px, #2E2E3E 28px)" : "repeating-linear-gradient(transparent, transparent 27px, #E8E4DC 27px, #E8E4DC 28px)"}; }
+    button { font-family: 'Outfit', sans-serif; }
+    input { font-family: 'Outfit', sans-serif; }
+    [contenteditable]:empty:before { content: attr(data-placeholder); color: var(--text-secondary); pointer-events: none; }
+    * { -webkit-tap-highlight-color: transparent; }
+  `;
+
+  // ── Modals ──────────────────────────────────────────────────────────────────
+  const Modal = ({ title, onClose, onConfirm, confirmLabel = "Criar" }) => (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, padding: 20 }}>
+      <div style={{ background: "var(--surface)", borderRadius: 20, padding: 24, width: "100%", maxWidth: 360, border: "1px solid var(--border)" }}>
+        <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 20 }}>{title}</div>
+        {modal === "addNb" || modal === "editNb" ? (
+          <>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 6 }}>Emoji</div>
+            <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
+              {["📓","📚","🔬","🎨","💻","📐","🌍","🎵","📝","🏛️"].map(e => (
+                <button key={e} onClick={() => setNewEmoji(e)} style={{ fontSize: 22, background: newEmoji === e ? "var(--surface-2)" : "transparent", border: newEmoji === e ? "2px solid var(--accent)" : "2px solid transparent", borderRadius: 8, padding: 4, cursor: "pointer" }}>{e}</button>
+              ))}
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 6 }}>Cor</div>
+            <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+              {PALETTE.map(c => (
+                <button key={c} onClick={() => setNewColor(c)} style={{ width: 28, height: 28, borderRadius: "50%", background: c, border: newColor === c ? "3px solid var(--text-primary)" : "3px solid transparent", cursor: "pointer" }} />
+              ))}
+            </div>
+          </>
+        ) : null}
+        <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 6 }}>Nome</div>
+        <input value={newName} onChange={e => setNewName(e.target.value)} placeholder={modal === "addNb" || modal === "editNb" ? "Ex: Biologia, Direito..." : "Ex: Anatomia, Cálculo..."} style={{ width: "100%", padding: "10px 14px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-primary)", fontSize: 15, marginBottom: 20 }} autoFocus onKeyDown={e => e.key === "Enter" && onConfirm()} />
+        <div style={{ display: "flex", gap: 10 }}>
+          <button onClick={onClose} style={{ flex: 1, padding: "10px", borderRadius: 10, border: "1px solid var(--border)", background: "transparent", color: "var(--text-primary)", cursor: "pointer", fontWeight: 500 }}>Cancelar</button>
+          <button onClick={onConfirm} style={{ flex: 1, padding: "10px", borderRadius: 10, border: "none", background: "var(--accent)", color: "white", cursor: "pointer", fontWeight: 600 }}>{confirmLabel}</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  // ── HOME ────────────────────────────────────────────────────────────────────
+  const HomeView = () => (
+    <div style={{ maxWidth: 600, margin: "0 auto", padding: "0 0 100px" }}>
+      {/* Header */}
+      <div style={{ padding: "24px 20px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div>
+          <div style={{ fontSize: 13, color: "var(--text-secondary)", fontWeight: 500, letterSpacing: 1, textTransform: "uppercase" }}>Meus</div>
+          <div style={{ fontSize: 28, fontWeight: 700, fontFamily: "'Lora', serif" }}>Cadernos</div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button onClick={() => setSearchOpen(true)} style={{ width: 40, height: 40, borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={icons.search} size={18} />
+          </button>
+          <button onClick={() => setDark(d => !d)} style={{ width: 40, height: 40, borderRadius: 12, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={dark ? icons.sun : icons.moon} size={18} />
+          </button>
+        </div>
+      </div>
+
+      {/* Notebooks */}
+      <div style={{ padding: "0 20px" }}>
+        {data.notebooks.length === 0 && (
+          <div style={{ textAlign: "center", padding: "60px 20px", color: "var(--text-secondary)" }}>
+            <div style={{ fontSize: 48, marginBottom: 12 }}>📓</div>
+            <div>Nenhum caderno ainda. Crie um!</div>
+          </div>
+        )}
+        <div style={{ display: "grid", gap: 14 }}>
+          {data.notebooks.map(nb => (
+            <div key={nb.id} onClick={() => { setActiveNb(nb.id); setView("notebook"); }} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 18, padding: "18px 20px", cursor: "pointer", display: "flex", alignItems: "center", gap: 14, transition: "transform 0.15s", position: "relative", overflow: "hidden" }}
+              onMouseEnter={e => e.currentTarget.style.transform = "translateY(-2px)"}
+              onMouseLeave={e => e.currentTarget.style.transform = "none"}>
+              <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 5, background: nb.color, borderRadius: "18px 0 0 18px" }} />
+              <div style={{ width: 52, height: 52, borderRadius: 14, background: nb.color + "22", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0 }}>{nb.emoji}</div>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontWeight: 600, fontSize: 17 }}>{nb.name}</div>
+                <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 2 }}>{nb.subjects.length} matéria{nb.subjects.length !== 1 ? "s" : ""}</div>
+              </div>
+              <Icon d={icons.chevronRight} size={18} color="var(--text-secondary)" />
+            </div>
+          ))}
+        </div>
+
+        {/* Add notebook */}
+        <button onClick={() => { setNewName(""); setNewEmoji("📓"); setNewColor(PALETTE[0]); setModal("addNb"); }} style={{ width: "100%", marginTop: 14, padding: "16px", borderRadius: 18, border: `2px dashed var(--border)`, background: "transparent", color: "var(--text-secondary)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>
+          <Icon d={icons.plus} size={18} /> Novo Caderno
+        </button>
+      </div>
+    </div>
+  );
+
+  // ── NOTEBOOK (subjects list) ─────────────────────────────────────────────────
+  const NotebookView = () => {
+    const nb = getNb();
+    if (!nb) return null;
+    return (
+      <div style={{ maxWidth: 600, margin: "0 auto", padding: "0 0 100px" }}>
+        <div style={{ padding: "20px 20px 16px", display: "flex", alignItems: "center", gap: 12 }}>
+          <button onClick={() => setView("home")} style={{ width: 36, height: 36, borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={icons.chevronLeft} size={18} />
+          </button>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{nb.emoji} Caderno</div>
+            <div style={{ fontWeight: 700, fontSize: 22, fontFamily: "'Lora', serif" }}>{nb.name}</div>
+          </div>
+          <button onClick={() => setDark(d => !d)} style={{ width: 36, height: 36, borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={dark ? icons.sun : icons.moon} size={16} />
+          </button>
+        </div>
+
+        <div style={{ padding: "0 20px" }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", letterSpacing: 1, textTransform: "uppercase", marginBottom: 12 }}>Matérias</div>
+          <div style={{ display: "grid", gap: 10 }}>
+            {nb.subjects.map((sub, i) => (
+              <div key={sub.id} onClick={() => { setActiveSub(sub.id); setView("subject"); }} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "16px 18px", cursor: "pointer", display: "flex", alignItems: "center", gap: 12, transition: "transform 0.15s" }}
+                onMouseEnter={e => e.currentTarget.style.transform = "translateX(4px)"}
+                onMouseLeave={e => e.currentTarget.style.transform = "none"}>
+                <div style={{ width: 36, height: 36, borderRadius: 10, background: nb.color + "22", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, color: nb.color, fontSize: 15 }}>{i + 1}</div>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600 }}>{sub.name}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 2 }}>{sub.blocks.length} bloco{sub.blocks.length !== 1 ? "s" : ""}</div>
+                </div>
+                <button onClick={e => { e.stopPropagation(); if (confirm(`Excluir "${sub.name}"?`)) { updateData(d => { const n = d.notebooks.find(n => n.id === nb.id); n.subjects = n.subjects.filter(s => s.id !== sub.id); return d; }); }}} style={{ padding: 6, background: "transparent", border: "none", cursor: "pointer", color: "var(--text-secondary)", borderRadius: 8 }}>
+                  <Icon d={icons.trash} size={15} />
+                </button>
+                <Icon d={icons.chevronRight} size={16} color="var(--text-secondary)" />
+              </div>
+            ))}
+          </div>
+
+          <button onClick={() => { setNewName(""); setModal("addSub"); }} style={{ width: "100%", marginTop: 12, padding: "14px", borderRadius: 14, border: `2px dashed var(--border)`, background: "transparent", color: "var(--text-secondary)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, fontSize: 14, fontWeight: 500 }}>
+            <Icon d={icons.plus} size={16} /> Nova Matéria
+          </button>
+
+          <button onClick={() => { if (confirm(`Excluir o caderno "${nb.name}"?`)) { updateData(d => { d.notebooks = d.notebooks.filter(n => n.id !== nb.id); return d; }); setView("home"); }}} style={{ width: "100%", marginTop: 8, padding: "12px", borderRadius: 14, border: "1px solid #FF6584", background: "transparent", color: "#FF6584", cursor: "pointer", fontSize: 14, fontWeight: 500 }}>
+            Excluir este caderno
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  // ── SUBJECT (the continuous sheet) ──────────────────────────────────────────
+  const SubjectView = () => {
+    const nb = getNb();
+    const sub = getSub();
+    if (!nb || !sub) return null;
+
+    return (
+      <div style={{ maxWidth: 680, margin: "0 auto", padding: "0 0 120px" }}>
+        {/* Top bar */}
+        <div style={{ position: "sticky", top: 0, zIndex: 50, background: "var(--bg)", padding: "14px 16px 12px", display: "flex", alignItems: "center", gap: 10, borderBottom: "1px solid var(--border)", backdropFilter: "blur(10px)" }}>
+          <button onClick={() => setView("notebook")} style={{ width: 34, height: 34, borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)", flexShrink: 0 }}>
+            <Icon d={icons.chevronLeft} size={16} />
+          </button>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 11, color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nb.emoji} {nb.name}</div>
+            <div style={{ fontWeight: 700, fontSize: 16, fontFamily: "'Lora', serif", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sub.name}</div>
+          </div>
+          <button onClick={() => setSearchOpen(true)} style={{ width: 34, height: 34, borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={icons.search} size={15} />
+          </button>
+          <button onClick={() => setDark(d => !d)} style={{ width: 34, height: 34, borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-primary)" }}>
+            <Icon d={dark ? icons.sun : icons.moon} size={15} />
+          </button>
+        </div>
+
+        {/* Paper sheet */}
+        <div className="paper-bg" style={{ margin: "16px", borderRadius: 16, border: "1px solid var(--border)", padding: "20px 20px 40px", minHeight: "70vh", background: "var(--surface)" }}>
+          {/* Left margin line */}
+          <div style={{ position: "relative" }}>
+            <div style={{ position: "absolute", left: -8, top: 0, bottom: 0, width: 2, background: nb.color + "66", borderRadius: 2 }} />
+            <div style={{ paddingLeft: 8 }}>
+
+              {sub.blocks.length === 0 && (
+                <div style={{ color: "var(--text-secondary)", fontSize: 15, padding: "20px 0", fontFamily: "'Lora', serif", fontStyle: "italic" }}>
+                  Sua folha está em branco. Use o botão + abaixo para começar!
+                </div>
+              )}
+
+              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                {sub.blocks.map(block => (
+                  <div key={block.id} style={{ position: "relative" }} className="block-wrap">
+                    <div style={{ position: "absolute", right: -8, top: 6, display: "flex", gap: 4, zIndex: 10 }}>
+                      <button onClick={() => deleteBlock(block.id)} style={{ width: 28, height: 28, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-secondary)" }}>
+                        <Icon d={icons.trash} size={13} />
+                      </button>
+                    </div>
+                    {block.type === "text" && <TextBlock block={block} onChange={updateBlock} dark={dark} />}
+                    {block.type === "image" && <ImageBlock block={block} />}
+                    {block.type === "pdf" && <PDFBlock block={block} />}
+                    {block.type === "video" && <VideoBlock block={block} />}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Add block FAB */}
+        <div ref={addMenuRef} style={{ position: "fixed", bottom: 28, right: 20, zIndex: 100, display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 10 }}>
+          {addMenu && <div style={{ marginBottom: 4 }}><AddBlockMenu onAdd={addBlock} onClose={() => setAddMenu(false)} /></div>}
+          <button onClick={() => setAddMenu(m => !m)} style={{ width: 56, height: 56, borderRadius: "50%", background: nb.color, border: "none", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", color: "white", boxShadow: `0 4px 20px ${nb.color}66`, transform: addMenu ? "rotate(45deg)" : "none", transition: "transform 0.2s" }}>
+            <Icon d={icons.plus} size={24} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  // ── Search overlay ───────────────────────────────────────────────────────────
+  const SearchOverlay = () => (
+    <div style={{ position: "fixed", inset: 0, background: "var(--bg)", zIndex: 200, display: "flex", flexDirection: "column" }}>
+      <div style={{ padding: "16px 16px 12px", display: "flex", gap: 10, alignItems: "center", borderBottom: "1px solid var(--border)" }}>
+        <div style={{ flex: 1, display: "flex", alignItems: "center", gap: 10, background: "var(--surface)", borderRadius: 12, padding: "10px 14px", border: "1px solid var(--border)" }}>
+          <Icon d={icons.search} size={16} color="var(--text-secondary)" />
+          <input value={searchQ} onChange={e => setSearchQ(e.target.value)} placeholder="Buscar em todas as anotações..." autoFocus style={{ flex: 1, background: "transparent", border: "none", outline: "none", color: "var(--text-primary)", fontSize: 15 }} />
+        </div>
+        <button onClick={() => { setSearchOpen(false); setSearchQ(""); }} style={{ padding: "8px 12px", background: "transparent", border: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: 14 }}>Fechar</button>
+      </div>
+      <div style={{ flex: 1, overflowY: "auto", padding: 16 }}>
+        {searchQ.trim().length < 2 && <div style={{ color: "var(--text-secondary)", textAlign: "center", marginTop: 40 }}>Digite ao menos 2 caracteres...</div>}
+        {searchQ.trim().length >= 2 && searchResults.length === 0 && <div style={{ color: "var(--text-secondary)", textAlign: "center", marginTop: 40 }}>Nada encontrado para "{searchQ}"</div>}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {searchResults.map((r, i) => (
+            <div key={i} onClick={() => { setActiveNb(r.nbId); setActiveSub(r.subId); setView("subject"); setSearchOpen(false); setSearchQ(""); }} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, padding: "14px 16px", cursor: "pointer" }}>
+              <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 6 }}>{r.nbEmoji} {r.nbName} › {r.subName}</div>
+              <div style={{ fontSize: 14, lineHeight: 1.5 }}>...{r.snippet}...</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <style>{css}</style>
+      <div className="app">
+        {searchOpen && <SearchOverlay />}
+        {view === "home" && <HomeView />}
+        {view === "notebook" && <NotebookView />}
+        {view === "subject" && <SubjectView />}
+
+        {modal === "addNb" && (
+          <Modal title="Novo Caderno" onClose={() => setModal(null)} onConfirm={() => {
+            if (!newName.trim()) return;
+            updateData(d => { d.notebooks.push({ id: uid(), name: newName.trim(), emoji: newEmoji, color: newColor, subjects: [] }); return d; });
+            setModal(null);
+          }} />
+        )}
+        {modal === "addSub" && (
+          <Modal title="Nova Matéria" onClose={() => setModal(null)} onConfirm={() => {
+            if (!newName.trim()) return;
+            updateData(d => { const nb = d.notebooks.find(n => n.id === activeNb); if (nb) nb.subjects.push({ id: uid(), name: newName.trim(), blocks: [] }); return d; });
+            setModal(null);
+          }} />
+        )}
+      </div>
+    </>
+  );
+}
+
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
